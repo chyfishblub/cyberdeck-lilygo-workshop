@@ -1,15 +1,14 @@
-// Virtual pet for the LILYGO T-Display-S3 Cyber Deck.
+// MOCHI, the virtual pet for the LILYGO T-Display-S3 Cyber Deck.
 //
-// The pet draws each frame on an off-screen "canvas" (a picture kept in
-// memory) and then copies the finished picture to the LCD in one go. That
-// stops the screen from flickering while the pet animates.
+// MOCHI is drawn as pixel art on a 160x85 picture kept in memory (see
+// pet_art.cpp), then copied to the LCD in one go so nothing flickers.
 #pragma once
 
 #include <Arduino.h>
 #include <Arduino_GFX_Library.h>
 
 // What the pet screen asks the main program to do next.
-enum class PetRequest { None, ShowWifi };
+enum class PetRequest { None, ShowWifi, ShowGame };
 
 // Call once in setup(), after the display has started.
 // Returns false if there was not enough memory for the pet's canvas.
