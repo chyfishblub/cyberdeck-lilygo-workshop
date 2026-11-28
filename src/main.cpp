@@ -5,6 +5,8 @@
 #include <WebServer.h>
 #include <WiFi.h>
 
+#include "pet.h"
+
 // Verified LILYGO T-Display-S3 standard non-touch pin mapping.
 constexpr int LCD_POWER = 15;
 constexpr int LCD_BACKLIGHT = 38;
@@ -14,6 +16,8 @@ constexpr uint32_t HELLO_DURATION_MS = 3000;
 constexpr uint32_t CONNECT_TIMEOUT_MS = 15000;
 constexpr uint8_t AP_CHANNEL = 6;
 constexpr uint8_t AP_MAX_CLIENTS = 4;
+constexpr uint32_t CONNECTED_SCREEN_MS = 4000;  // then the pet comes back
+constexpr uint32_t DEBOUNCE_MS = 30;
 
 Arduino_DataBus *bus = new Arduino_ESP32PAR8Q(
     7, 6, 8, 9, 39, 40, 41, 42, 45, 46, 47, 48);
@@ -32,6 +36,41 @@ bool networkStarted = false;
 bool connectionPending = false;
 bool connectedScreenDrawn = false;
 uint32_t connectStartedAt = 0;
+
+// Which screen is showing right now.
+enum class Screen { Hello, Wifi, Pet };
+Screen currentScreen = Screen::Hello;
+bool petReady = false;
+const char *wifiMessage = nullptr;  // extra line on the Wi-Fi Setup screen
+uint32_t returnToPetAt = 0;         // 0 = stay on the Wi-Fi screen
+
+// A physical button with debouncing. The buttons are active-low:
+// they read LOW while pressed. pressed() is true once per press.
+struct Button {
+  int pin;
+  bool stableDown = false;
+  bool lastReading = false;
+  uint32_t lastChangeAt = 0;
+
+  explicit Button(int buttonPin) : pin(buttonPin) {}
+
+  bool pressed() {
+    const bool reading = digitalRead(pin) == LOW;
+    const uint32_t now = millis();
+    if (reading != lastReading) {
+      lastReading = reading;
+      lastChangeAt = now;
+    }
+    if (now - lastChangeAt >= DEBOUNCE_MS && reading != stableDown) {
+      stableDown = reading;
+      return stableDown;
+    }
+    return false;
+  }
+};
+
+Button leftButton(LEFT_BUTTON);
+Button rightButton(RIGHT_BUTTON);
 
 void drawCenteredText(const char *text, uint8_t size, int centerY, uint16_t color) {
   display->setTextSize(size);
@@ -68,6 +107,25 @@ void drawConnectedScreen() {
   drawCenteredText("Device IP:", 1, 111, WHITE);
   drawCenteredText(WiFi.localIP().toString().c_str(), 2, 136,
                    display->color565(255, 105, 180));
+}
+
+// Shows the Wi-Fi screen: "Wi-Fi Connected" when online, otherwise "Wi-Fi Setup".
+void showWifiScreen(const char *message = nullptr) {
+  currentScreen = Screen::Wifi;
+  wifiMessage = message;
+  returnToPetAt = 0;
+  if (WiFi.status() == WL_CONNECTED) {
+    connectedScreenDrawn = true;
+    drawConnectedScreen();
+  } else {
+    drawSetupScreen(wifiMessage);
+  }
+}
+
+void showPetScreen() {
+  if (!petReady) return;
+  currentScreen = Screen::Pet;
+  petShow();
 }
 
 String escapeHtml(const String &value) {
@@ -126,7 +184,7 @@ void beginStationConnection() {
   connectionPending = true;
   connectedScreenDrawn = false;
   connectStartedAt = millis();
-  drawSetupScreen("Connecting...");
+  showWifiScreen("Connecting...");
   Serial.print(F("[wifi] connecting to saved network: "));
   Serial.println(savedSsid);
 }
@@ -184,7 +242,7 @@ void startNetwork() {
   Serial.println(apStarted ? F("yes") : F("no"));
   Serial.print(F("[setup] page: http://"));
   Serial.println(WiFi.softAPIP());
-  drawSetupScreen();
+  showWifiScreen();
   if (!savedSsid.isEmpty()) beginStationConnection();
 }
 
@@ -201,6 +259,10 @@ void setup() {
   display->setTextWrap(false);
   drawHelloScreen();
   Serial.println(F("[boot] HELLO WORLD screen ready"));
+
+  // Reserve the pet's drawing memory now, before Wi-Fi starts using memory.
+  petReady = petBegin(display);
+  Serial.println(petReady ? F("[pet] ready") : F("[pet] not enough memory; pet disabled"));
 }
 
 void loop() {
@@ -212,18 +274,34 @@ void loop() {
 
   if (connectionPending && WiFi.status() == WL_CONNECTED) {
     connectionPending = false;
-    connectedScreenDrawn = true;
-    drawConnectedScreen();
+    showWifiScreen();
+    returnToPetAt = millis() + CONNECTED_SCREEN_MS;
     Serial.print(F("[wifi] connected; IP: "));
     Serial.println(WiFi.localIP());
   } else if (connectionPending && millis() - connectStartedAt >= CONNECT_TIMEOUT_MS) {
     connectionPending = false;
     WiFi.disconnect(false, false);
-    drawSetupScreen("Connection failed - retry");
+    showWifiScreen("Connection failed - retry");
     Serial.println(F("[wifi] connection timed out; setup AP remains available"));
   } else if (!connectionPending && WiFi.status() == WL_CONNECTED && !connectedScreenDrawn) {
     connectedScreenDrawn = true;
-    drawConnectedScreen();
+    if (currentScreen == Screen::Wifi) drawConnectedScreen();
+  }
+
+  const bool leftPressed = leftButton.pressed();
+  const bool rightPressed = rightButton.pressed();
+
+  if (currentScreen == Screen::Wifi) {
+    // Any button (or a few seconds after connecting) goes to the pet.
+    const bool timeUp = returnToPetAt != 0 && (int32_t)(millis() - returnToPetAt) >= 0;
+    if (leftPressed || rightPressed || timeUp) showPetScreen();
+  }
+
+  const bool petVisible = currentScreen == Screen::Pet;
+  const PetRequest request = petUpdate(petVisible, petVisible && leftPressed,
+                                       petVisible && rightPressed);
+  if (request == PetRequest::ShowWifi) {
+    showWifiScreen(connectionPending ? "Connecting..." : "Press a button to go back");
   }
 
   delay(2);
