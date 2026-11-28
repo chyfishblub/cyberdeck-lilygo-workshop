@@ -50,6 +50,7 @@ Need fun = {80, 0};
 Need energy = {80, 0};
 bool sleeping = false;
 Room room = Room::Bedroom;
+uint32_t roomChangedAt = 0;  // for the Starry Night "paint-in" effect
 int selected = MENU_FEED;
 char name[8] = "MOCHI";
 int careSpeed = 1;  // 0 relaxed, 1 normal, 2 busy
@@ -171,6 +172,7 @@ PetRequest doSelected() {
       return PetRequest::ShowGame;
     case MENU_ROOM:
       room = static_cast<Room>((static_cast<int>(room) + 1) % ROOM_COUNT);
+      roomChangedAt = millis();
       needsSave = true;
       showLabel(roomName(room));
       say("NEW ROOM!");
@@ -259,6 +261,7 @@ PetRequest petUpdate(bool visible, bool leftPressed, bool rightPressed) {
     PetView view;
     view.timeMs = now;
     view.room = room;
+    view.roomAgeMs = now - roomChangedAt;
     view.sleeping = sleeping;
     view.action = action;
     view.actionAgeMs = now - actionStartedAt;
@@ -299,6 +302,7 @@ int petRoom() { return static_cast<int>(room); }
 
 void petSetRoom(int newRoom) {
   if (newRoom < 0 || newRoom >= ROOM_COUNT) return;
+  if (static_cast<Room>(newRoom) != room) roomChangedAt = millis();
   room = static_cast<Room>(newRoom);
   saveNow();
 }
