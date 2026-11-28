@@ -527,6 +527,219 @@ int drawGarden(Canvas &c, const PetView &v, float t) {
 }
 
 // ---------------------------------------------------------------------------
+// Starry Night: an impressionist room painted with little brush strokes,
+// after Van Gogh's painting. The swirling sky is worked out once and kept,
+// then each frame only animates the light flowing along the swirls.
+// ---------------------------------------------------------------------------
+namespace starry {
+
+constexpr int SKY_ROWS = SCENE_Y1 - SCENE_Y0 + 1;
+
+// Sky colours, darkest to lightest, plus two accent dabs.
+const uint16_t SKY[6] = {rgb(18, 26, 74),   rgb(32, 52, 126),   rgb(50, 82, 172),
+                         rgb(84, 124, 210), rgb(146, 180, 230), rgb(206, 222, 236)};
+constexpr uint16_t TEAL_DAB = rgb(112, 182, 190);
+constexpr uint16_t CREAM_DAB = rgb(232, 226, 156);
+constexpr uint8_t TEAL_CODE = 254;
+constexpr uint8_t CREAM_CODE = 255;
+
+// Per pixel: brightness (0-250, or an accent code) and where it sits along
+// its brush stroke (used to make light flow along the swirls).
+uint8_t level[SKY_ROWS][pix::W];
+uint8_t flow[SKY_ROWS][pix::W];
+bool ready = false;
+
+struct Swirl {
+  float x, y, r, spin;
+};
+// The big spiral in the middle and the smaller one curling the other way.
+const Swirl SWIRLS[] = {{74, 27, 13, 1}, {100, 35, 8, -1}};
+
+uint32_t cellHash(float a, float b) {
+  return hash32(static_cast<uint32_t>(static_cast<int>(floorf(a)) * 73856093) ^
+                static_cast<uint32_t>(static_cast<int>(floorf(b)) * 19349663));
+}
+
+void prepareSky() {
+  for (int row = 0; row < SKY_ROWS; ++row) {
+    const int y = SCENE_Y0 + row;
+    for (int x = 0; x < pix::W; ++x) {
+      // Brush direction: the sky flows left to right in gentle waves...
+      float fx = 1.0f, fy = 0.25f * sinf(x * 0.05f + 1.0f);
+      float value = 0.32f + 0.08f * sinf(x * 0.045f + y * 0.12f);
+      // ...with a pale river of light running up toward the moon...
+      const float river = 33.0f - x * 0.09f + 3.0f * sinf(x * 0.08f);
+      value += 0.34f * expf(-(y - river) * (y - river) / 18.0f);
+      // ...and curling around the swirls.
+      float bestWeight = 0, swirlPhase = 0;
+      for (const Swirl &s : SWIRLS) {
+        const float dx = x - s.x, dy = y - s.y;
+        const float d = sqrtf(dx * dx + dy * dy) + 0.01f;
+        const float w = expf(-(d / s.r) * (d / s.r));
+        if (w < 0.02f) continue;
+        fx += -dy / d * s.spin * w * 3.0f;
+        fy += dx / d * s.spin * w * 3.0f;
+        const float angle = atan2f(dy, dx);
+        value += w * (0.12f + 0.45f * sinf(d * 0.8f - angle * s.spin));
+        if (w > bestWeight) {
+          bestWeight = w;
+          swirlPhase = angle * d * s.spin;
+        }
+      }
+      // Short strokes laid along the brush direction.
+      const float a = atan2f(fy, fx);
+      const float along = x * cosf(a) + y * sinf(a);
+      const float across = -x * sinf(a) + y * cosf(a);
+      const uint32_t h = cellHash(along / 3.5f, across / 1.3f);
+      value += ((h & 255) / 255.0f - 0.5f) * 0.22f;
+
+      uint8_t code = static_cast<uint8_t>(fminf(fmaxf(value, 0.0f), 1.0f) * 250.0f);
+      if ((h >> 8) % 41 == 0) code = TEAL_CODE;
+      else if ((h >> 8) % 53 == 0 && value > 0.45f) code = CREAM_CODE;
+      level[row][x] = code;
+      flow[row][x] = static_cast<uint8_t>(static_cast<int>((bestWeight > 0.4f ? swirlPhase : along) * 2.0f) & 255);
+    }
+  }
+  ready = true;
+}
+
+// A star with a glowing, swirling halo of dabs: a bright yellow middle, a
+// broken ring of yellow-green, then a pale blue ring, fading into the sky.
+void halo(Canvas &c, int cx, int cy, float r, float t, uint16_t core, uint16_t inner, uint16_t outer) {
+  const int ir = static_cast<int>(ceilf(r)) + 2;
+  for (int dy = -ir; dy <= ir; ++dy)
+    for (int dx = -ir; dx <= ir; ++dx) {
+      const float d = sqrtf(static_cast<float>(dx * dx + dy * dy));
+      if (d > r + 1.5f) continue;
+      const int seg = static_cast<int>((atan2f(static_cast<float>(dy), static_cast<float>(dx)) + kPi) * 1.8f + d * 0.9f + t);
+      if (d <= 0.5f) c.put(cx + dx, cy + dy, rgb(255, 252, 220));
+      else if (d <= 1.6f) c.put(cx + dx, cy + dy, core);
+      else if (d <= r - 1.3f) { if (seg % 3 != 0) c.put(cx + dx, cy + dy, d < 2.6f ? core : inner); }
+      else if (d <= r) { if (seg % 2 == 0) c.put(cx + dx, cy + dy, outer); }
+      else c.tint(cx + dx, cy + dy, outer, 0.3f);
+    }
+}
+
+int horizon(int x) {
+  return 44 + static_cast<int>(lroundf(3.0f * sinf(x * 0.045f + 2.0f) + 2.0f * sinf(x * 0.11f)));
+}
+
+struct House {
+  int x, w, h;
+};
+const House HOUSES[] = {{40, 7, 5}, {49, 9, 6}, {60, 6, 4}, {69, 8, 5},  {86, 7, 6},
+                        {95, 10, 5}, {108, 6, 6}, {124, 8, 5}, {134, 9, 6}, {146, 7, 4}};
+
+}  // namespace starry
+
+int drawStarryNight(Canvas &c, const PetView &v, float t) {
+  using namespace starry;
+  if (!ready) prepareSky();
+
+  // Sky, with light flowing slowly along the brush strokes.
+  const int drift = static_cast<int>(t * (v.sleeping ? 8.0f : 20.0f));
+  for (int row = 0; row < SKY_ROWS; ++row) {
+    const int y = SCENE_Y0 + row;
+    for (int x = 0; x < pix::W; ++x) {
+      const uint8_t code = level[row][x];
+      if (code == TEAL_CODE) { c.put(x, y, TEAL_DAB); continue; }
+      if (code == CREAM_CODE) { c.put(x, y, CREAM_DAB); continue; }
+      int i = static_cast<int>(code / 250.0f * 5.0f + 0.5f);
+      if (((flow[row][x] + drift) & 63) < 3 && i < 5) ++i;
+      c.put(x, y, SKY[i]);
+    }
+  }
+
+  // Stars and the crescent moon, each in a pulsing halo.
+  static const int STARS[][3] = {{30, 17, 5}, {50, 13, 4}, {54, 30, 4}, {33, 33, 4},
+                                 {118, 16, 5}, {100, 24, 4}, {8, 38, 3}, {72, 13, 3}};
+  const float glow = v.sleeping ? 0.7f : 1.0f;
+  for (int i = 0; i < 8; ++i) {
+    const float r = (STARS[i][2] + 0.6f * sinf(t * 1.3f + i * 1.7f)) * glow;
+    halo(c, STARS[i][0], STARS[i][1], r, t * 0.8f + i, rgb(255, 228, 100), rgb(206, 226, 140),
+         rgb(178, 208, 236));
+  }
+  halo(c, 142, 21, 9.5f + 0.5f * sinf(t * 0.9f), t * 0.5f, rgb(250, 232, 140), rgb(214, 228, 130),
+       rgb(190, 222, 190));
+  for (int dy = -5; dy <= 5; ++dy)  // crescent
+    for (int dx = -5; dx <= 5; ++dx) {
+      const bool inMoon = dx * dx + dy * dy <= 25;
+      const int bx = dx + 2, by = dy - 2;
+      if (inMoon && bx * bx + by * by > 16) c.put(142 + dx, 21 + dy, dx > 1 ? rgb(255, 214, 90) : rgb(244, 176, 54));
+    }
+
+  // Rolling blue hills.
+  for (int x = 0; x < pix::W; ++x) {
+    const int top = horizon(x);
+    for (int y = top; y <= 56; ++y) {
+      uint16_t col;
+      if (y == top) col = rgb(110, 150, 214);
+      else if ((y - top) % 4 == 2) col = rgb(34, 46, 108);
+      else {
+        const uint32_t h = starry::cellHash(x / 4.0f + y * 0.6f, y / 1.5f);
+        col = h % 3 == 0 ? rgb(70, 104, 190) : (h % 3 == 1 ? rgb(56, 86, 170) : rgb(44, 66, 146));
+      }
+      c.put(x, y, col);
+    }
+  }
+
+  // The sleepy village with glowing windows, and the church spire.
+  for (int k = 0; k < 10; ++k) {
+    const House &hs = HOUSES[k];
+    const int base = 56;
+    const int top = base - hs.h;
+    c.fill(hs.x, top, hs.w, hs.h + 1, k % 2 ? rgb(64, 92, 140) : rgb(80, 104, 150));
+    for (int i = 0; i < hs.w + 2; ++i) {  // sloped roof
+      c.put(hs.x - 1 + i, top - 1, rgb(44, 70, 104));
+      if (i > 1 && i < hs.w) c.put(hs.x - 1 + i, top - 2, rgb(96, 136, 170));
+    }
+    const uint32_t h = hash32(k * 31u + 7);
+    const bool lit = !v.sleeping || h % 3 == 0;
+    c.vline(hs.x, top, hs.h + 1, rgb(110, 140, 186));  // moonlit wall edge
+    if (lit && sinf(t * 0.7f + k * 2.3f) > -0.85f) {
+      c.tintRect(hs.x + 1, top + 1, 3, 3, rgb(255, 210, 90), 0.35f);
+      c.put(hs.x + 2, top + 2, rgb(255, 224, 96));
+      if (hs.w > 7) c.put(hs.x + hs.w - 3, top + 2, rgb(255, 224, 96));
+    }
+  }
+  c.fill(116, 47, 6, 10, rgb(70, 96, 146));
+  for (int y = 33; y < 47; ++y) {  // spire
+    c.put(118, y, rgb(40, 62, 110));
+    if (y > 38) c.put(119, y, rgb(120, 156, 200));
+  }
+
+  // Dark brushy field in the front.
+  for (int x = 0; x < pix::W; ++x) {
+    const int top = 57 + static_cast<int>(lroundf(sinf(x * 0.21f) * 1.0f));
+    for (int y = top; y <= SCENE_Y1; ++y) {
+      const uint32_t h = starry::cellHash((x + y * 0.8f) / 3.0f, y / 1.4f);
+      static const uint16_t FIELD[] = {rgb(26, 50, 58), rgb(38, 74, 68), rgb(22, 40, 52), rgb(58, 96, 80)};
+      c.put(x, y, y == top ? rgb(70, 110, 96) : FIELD[h % 4]);
+    }
+  }
+
+  // The tall cypress, flickering like a dark flame.
+  for (int y = SCENE_Y0 + 1; y <= SCENE_Y1; ++y) {
+    const float p = (SCENE_Y1 - y) / static_cast<float>(SCENE_Y1 - SCENE_Y0 - 1);  // 0 base, 1 tip
+    const float cx = 14.0f + sinf(p * 3.0f + t * 0.5f) * 2.0f * p;
+    const float half = (1.0f + 8.0f * powf(1.0f - p, 0.7f)) * (0.85f + 0.15f * sinf(p * 14.0f + t * 0.8f));
+    for (int x = static_cast<int>(cx - half - 1); x <= static_cast<int>(cx + half + 1); ++x) {
+      const float off = (x - cx) / half;
+      const uint32_t h = starry::cellHash(y / 2.5f + sinf(x * 0.7f) * 1.5f, (x - cx) / 1.3f);
+      if (fabsf(off) > 1.0f + ((h & 3) == 0 ? 0.25f : 0.0f)) continue;
+      static const uint16_t TREE[] = {rgb(20, 40, 32), rgb(36, 64, 46), rgb(60, 86, 52), rgb(92, 84, 44),
+                                      rgb(14, 24, 26)};
+      uint16_t col = TREE[h % 5];
+      if (off > 0.6f && (h & 1)) col = rgb(70, 104, 74);  // moonlit side
+      c.put(x, y, col);
+    }
+  }
+
+  if (v.sleeping) c.tintRect(0, SCENE_Y0, pix::W, SCENE_Y1 - SCENE_Y0 + 1, NIGHT, 0.3f);
+  return 61;
+}
+
+// ---------------------------------------------------------------------------
 // MOCHI
 // ---------------------------------------------------------------------------
 struct MochiPose {
@@ -611,12 +824,28 @@ MochiPose drawMochi(Canvas &c, const PetView &v, float t, int ground) {
   const float nightAmount = v.sleeping ? 0.3f : 0.0f;
   const uint16_t tones[3] = {pix::mix(MOCHI_S2, NIGHT, nightAmount), pix::mix(MOCHI_S1, NIGHT, nightAmount),
                              pix::mix(MOCHI_BASE, NIGHT, nightAmount)};
+
+  // In the Starry Night room MOCHI becomes an impressionist painting too:
+  // brush dabs curve around its body. It "paints in" over 1.5 seconds.
+  const bool painterly = v.room == Room::StarryNight;
+  const float paint = painterly ? fminf(1.0f, v.roomAgeMs / 1500.0f) : 0.0f;
+  auto painted = [&](int mx, int my) {
+    return paint >= 1.0f || (paint > 0 && (hash32(mx * 977u + my * 131u) & 1023) < paint * 1024);
+  };
+  static const uint16_t BRUSH[5] = {rgb(56, 80, 170), rgb(96, 136, 222), rgb(160, 192, 242), rgb(214, 226, 246),
+                                    rgb(246, 242, 224)};
+  static const uint16_t BRUSH_OUT[3] = {NAVY, rgb(30, 50, 130), rgb(20, 30, 80)};
+  const int liveDabs = static_cast<int>(t * 2.0f);  // a few dabs repaint twice a second
+
   int top = base;
   for (int my = 0; my < MH; ++my)
     for (int mx = 0; mx < MW; ++mx) {
       const int x = ox + mx, y = oy + my;
       if (!mask[my][mx]) {
-        if (at(mx - 1, my) || at(mx + 1, my) || at(mx, my - 1) || at(mx, my + 1)) c.put(x, y, MOCHI_OUT);
+        if (at(mx - 1, my) || at(mx + 1, my) || at(mx, my - 1) || at(mx, my + 1)) {
+          c.put(x, y, painted(mx, my) ? pix::mix(BRUSH_OUT[hash32(mx * 31u + my * 17u) % 3], NIGHT, nightAmount)
+                                      : MOCHI_OUT);
+        }
         continue;
       }
       if (y < top) top = y;
@@ -624,6 +853,22 @@ MochiPose drawMochi(Canvas &c, const PetView &v, float t, int ground) {
       const float ny = y < cy ? (y - cy) / ryTop : (y - cy) / ryBot;
       float light = 0.62f - 0.28f * nx - 0.42f * ny - 0.22f * (nx * nx + ny * ny);
       if (!at(mx, my + 1)) light = 0.0f;  // contact shadow on the bottom row
+      if (painted(mx, my)) {
+        // Strokes run around the body: cells by angle and by distance from the middle.
+        const float angle = atan2f(ny, nx);
+        const float ring = sqrtf(nx * nx + ny * ny);
+        const uint32_t cell = hash32(static_cast<uint32_t>(static_cast<int>((angle + kPi) * 10.0f)) * 92821u +
+                                     static_cast<uint32_t>(static_cast<int>(ring * 5.0f)) * 68917u);
+        const uint32_t h = hash32(cell + (cell % 6 == 0 ? liveDabs * 977u : 0u));
+        const float l = light - 0.06f + ((h & 255) / 255.0f - 0.5f) * 0.46f;
+        uint16_t col;
+        if (light <= 0.0f) col = BRUSH[0];
+        else if ((h >> 8) % 19 == 0) col = rgb(250, 212, 96);   // a fleck of yellow
+        else if ((h >> 8) % 23 == 0) col = rgb(112, 190, 200);  // a fleck of teal
+        else col = BRUSH[l < 0.15f ? 0 : l < 0.36f ? 1 : l < 0.56f ? 2 : l < 0.8f ? 3 : 4];
+        c.put(x, y, pix::mix(col, NIGHT, nightAmount));
+        continue;
+      }
       // Clean bands of colour, with a thin dithered edge between them.
       const float d = pix::bayer(x, y);
       int i = 0;
@@ -631,12 +876,25 @@ MochiPose drawMochi(Canvas &c, const PetView &v, float t, int ground) {
       else if (light > 0.10f + 0.06f * d) i = 1;
       c.put(x, y, tones[i]);
     }
-  // Shiny highlight.
+  // Shiny highlight (warm candle light when painted).
+  const uint16_t shine = paint > 0.5f ? rgb(255, 242, 170) : WHITE;
   const int sx = cx - static_cast<int>(rx * 0.5f), sy = cy - static_cast<int>(ryTop * 0.62f);
-  c.put(sx, sy, WHITE);
-  c.put(sx + 1, sy, WHITE);
-  c.put(sx - 1, sy + 1, WHITE);
-  c.put(sx + 3, sy - 1, WHITE);
+  c.put(sx, sy, shine);
+  c.put(sx + 1, sy, shine);
+  c.put(sx - 1, sy + 1, shine);
+  c.put(sx + 3, sy - 1, shine);
+
+  // While it paints in, little brush flicks dance around MOCHI.
+  if (painterly && paint < 1.0f) {
+    for (int i = 0; i < 8; ++i) {
+      const float a = i * kPi / 4 + paint * 6.0f;
+      const int fx = cx + static_cast<int>(cosf(a) * (rx + 4));
+      const int fy = cy - 4 + static_cast<int>(sinf(a) * (ryTop + 3));
+      const uint16_t col = i % 2 ? rgb(255, 222, 110) : rgb(150, 196, 240);
+      c.put(fx, fy, col);
+      c.put(fx + 1, fy - (i % 3 == 0 ? 1 : 0), col);
+    }
+  }
 
   // Face.
   const int eyeY = cy - 3;
@@ -656,9 +914,10 @@ MochiPose drawMochi(Canvas &c, const PetView &v, float t, int ground) {
     c.put(cx + 5, eyeY - 2, NAVY);
     c.put(cx - 6, eyeY + 4 + static_cast<int>(wrap(t * 3, 3)), BLUE_MID);  // a tear
   }
-  // Blush.
-  c.hline(cx - 10, eyeY + 3, 3, PINK);
-  c.hline(cx + 8, eyeY + 3, 3, PINK);
+  // Blush (warm orange dabs in the painting).
+  const uint16_t blush = paint > 0.5f ? rgb(250, 150, 80) : PINK;
+  c.hline(cx - 10, eyeY + 3, 3, blush);
+  c.hline(cx + 8, eyeY + 3, 3, blush);
 
   // Mouth.
   const bool chewOpen = v.action == PetAction::Eating && (v.actionAgeMs / 220) % 2 == 0;
@@ -685,8 +944,9 @@ MochiPose drawMochi(Canvas &c, const PetView &v, float t, int ground) {
     c.put(cx + 1, mouthY + 1, NAVY);
   }
 
-  // Bow on top of the head.
-  c.sprite(BOW, 5, cx + static_cast<int>(rx * 0.3f), top - 2, BOW_PAL, 3);
+  // Bow on top of the head (sunflower yellow in the painting).
+  static const Pal SUNFLOWER_BOW_PAL[] = {{'p', rgb(206, 128, 40)}, {'P', rgb(250, 204, 70)}, {'k', rgb(150, 84, 30)}};
+  c.sprite(BOW, 5, cx + static_cast<int>(rx * 0.3f), top - 2, paint > 0.5f ? SUNFLOWER_BOW_PAL : BOW_PAL, 3);
 
   return {cx, top, base, static_cast<int>(rx), eyeY, mouthY};
 }
@@ -832,6 +1092,7 @@ const char *roomName(Room room) {
     case Room::CloudIsland: return "CLOUD ISLAND";
     case Room::UnderSea: return "UNDER THE SEA";
     case Room::Garden: return "BERRY GARDEN";
+    case Room::StarryNight: return "STARRY NIGHT";
   }
   return "";
 }
@@ -857,6 +1118,7 @@ void drawPetScreen(Canvas &c, const PetView &v) {
     case Room::CloudIsland: ground = drawCloudIsland(c, v, t); break;
     case Room::UnderSea: ground = drawUnderSea(c, v, t); break;
     case Room::Garden: ground = drawGarden(c, v, t); break;
+    case Room::StarryNight: ground = drawStarryNight(c, v, t); break;
   }
   const MochiPose pose = drawMochi(c, v, t, ground);
   drawEffects(c, v, t, ground, pose);

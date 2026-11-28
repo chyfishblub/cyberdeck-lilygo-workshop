@@ -10,8 +10,8 @@
 #include "pixel_art.h"
 
 // The backgrounds MOCHI can live in. Change rooms with the ROOM menu item.
-enum class Room : uint8_t { Bedroom, CloudIsland, UnderSea, Garden };
-constexpr int ROOM_COUNT = 4;
+enum class Room : uint8_t { Bedroom, CloudIsland, UnderSea, Garden, StarryNight };
+constexpr int ROOM_COUNT = 5;
 
 enum class PetAction : uint8_t { None, Eating, Playing };
 
@@ -21,6 +21,7 @@ enum PetMenuItem { MENU_FEED, MENU_PLAY, MENU_SLEEP, MENU_GAME, MENU_ROOM, MENU_
 struct PetView {
   uint32_t timeMs = 0;
   Room room = Room::Bedroom;
+  uint32_t roomAgeMs = 60000;  // time since MOCHI entered this room
   bool sleeping = false;
   PetAction action = PetAction::None;
   uint32_t actionAgeMs = 0;
