@@ -5,6 +5,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 
+#include "game.h"
 #include "pet.h"
 
 // Verified LILYGO T-Display-S3 standard non-touch pin mapping.
@@ -38,9 +39,10 @@ bool connectedScreenDrawn = false;
 uint32_t connectStartedAt = 0;
 
 // Which screen is showing right now.
-enum class Screen { Hello, Wifi, Pet };
+enum class Screen { Hello, Wifi, Pet, Game };
 Screen currentScreen = Screen::Hello;
 bool petReady = false;
+bool gameReady = false;
 const char *wifiMessage = nullptr;  // extra line on the Wi-Fi Setup screen
 uint32_t returnToPetAt = 0;         // 0 = stay on the Wi-Fi screen
 
@@ -67,6 +69,9 @@ struct Button {
     }
     return false;
   }
+
+  // True while the button is held down (after debouncing).
+  bool held() const { return stableDown; }
 };
 
 Button leftButton(LEFT_BUTTON);
@@ -263,6 +268,10 @@ void setup() {
   // Reserve the pet's drawing memory now, before Wi-Fi starts using memory.
   petReady = petBegin(display);
   Serial.println(petReady ? F("[pet] ready") : F("[pet] not enough memory; pet disabled"));
+  gameReady = gameBegin(display);
+  Serial.println(gameReady ? F("[game] ready") : F("[game] not enough memory; game disabled"));
+  Serial.print(F("[boot] free memory: "));
+  Serial.println(ESP.getFreeHeap());
 }
 
 void loop() {
@@ -302,6 +311,15 @@ void loop() {
                                        petVisible && rightPressed);
   if (request == PetRequest::ShowWifi) {
     showWifiScreen(connectionPending ? "Connecting..." : "Press a button to go back");
+  } else if (request == PetRequest::ShowGame && gameReady) {
+    currentScreen = Screen::Game;
+    gameStart();
+  }
+
+  if (currentScreen == Screen::Game &&
+      gameUpdate(leftButton.held(), rightButton.held(), leftPressed, rightPressed) ==
+          GameResult::Exit) {
+    showPetScreen();
   }
 
   delay(2);
