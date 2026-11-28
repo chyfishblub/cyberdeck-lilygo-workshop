@@ -529,7 +529,7 @@ int drawGarden(Canvas &c, const PetView &v, float t) {
 // ---------------------------------------------------------------------------
 // Starry Night: an impressionist room painted with little brush strokes,
 // after Van Gogh's painting. The swirling sky is worked out once and kept,
-// then each frame only animates the light flowing along the swirls.
+// so each frame only has to copy it.
 // ---------------------------------------------------------------------------
 namespace starry {
 
@@ -543,10 +543,8 @@ constexpr uint16_t CREAM_DAB = rgb(232, 226, 156);
 constexpr uint8_t TEAL_CODE = 254;
 constexpr uint8_t CREAM_CODE = 255;
 
-// Per pixel: brightness (0-250, or an accent code) and where it sits along
-// its brush stroke (used to make light flow along the swirls).
+// Per pixel: brightness (0-250), or an accent dab code.
 uint8_t level[SKY_ROWS][pix::W];
-uint8_t flow[SKY_ROWS][pix::W];
 bool ready = false;
 
 struct Swirl {
@@ -571,7 +569,6 @@ void prepareSky() {
       const float river = 33.0f - x * 0.09f + 3.0f * sinf(x * 0.08f);
       value += 0.34f * expf(-(y - river) * (y - river) / 18.0f);
       // ...and curling around the swirls.
-      float bestWeight = 0, swirlPhase = 0;
       for (const Swirl &s : SWIRLS) {
         const float dx = x - s.x, dy = y - s.y;
         const float d = sqrtf(dx * dx + dy * dy) + 0.01f;
@@ -581,10 +578,6 @@ void prepareSky() {
         fy += dx / d * s.spin * w * 3.0f;
         const float angle = atan2f(dy, dx);
         value += w * (0.12f + 0.45f * sinf(d * 0.8f - angle * s.spin));
-        if (w > bestWeight) {
-          bestWeight = w;
-          swirlPhase = angle * d * s.spin;
-        }
       }
       // Short strokes laid along the brush direction.
       const float a = atan2f(fy, fx);
@@ -597,7 +590,6 @@ void prepareSky() {
       if ((h >> 8) % 41 == 0) code = TEAL_CODE;
       else if ((h >> 8) % 53 == 0 && value > 0.45f) code = CREAM_CODE;
       level[row][x] = code;
-      flow[row][x] = static_cast<uint8_t>(static_cast<int>((bestWeight > 0.4f ? swirlPhase : along) * 2.0f) & 255);
     }
   }
   ready = true;
@@ -636,17 +628,14 @@ int drawStarryNight(Canvas &c, const PetView &v, float t) {
   using namespace starry;
   if (!ready) prepareSky();
 
-  // Sky, with light flowing slowly along the brush strokes.
-  const int drift = static_cast<int>(t * (v.sleeping ? 8.0f : 20.0f));
+  // The painted sky (it stays still, like a real painting).
   for (int row = 0; row < SKY_ROWS; ++row) {
     const int y = SCENE_Y0 + row;
     for (int x = 0; x < pix::W; ++x) {
       const uint8_t code = level[row][x];
       if (code == TEAL_CODE) { c.put(x, y, TEAL_DAB); continue; }
       if (code == CREAM_CODE) { c.put(x, y, CREAM_DAB); continue; }
-      int i = static_cast<int>(code / 250.0f * 5.0f + 0.5f);
-      if (((flow[row][x] + drift) & 63) < 3 && i < 5) ++i;
-      c.put(x, y, SKY[i]);
+      c.put(x, y, SKY[static_cast<int>(code / 250.0f * 5.0f + 0.5f)]);
     }
   }
 
@@ -832,10 +821,37 @@ MochiPose drawMochi(Canvas &c, const PetView &v, float t, int ground) {
   auto painted = [&](int mx, int my) {
     return paint >= 1.0f || (paint > 0 && (hash32(mx * 977u + my * 131u) & 1023) < paint * 1024);
   };
-  static const uint16_t BRUSH[5] = {rgb(56, 80, 170), rgb(96, 136, 222), rgb(160, 192, 242), rgb(214, 226, 246),
-                                    rgb(246, 242, 224)};
+  // Light, moonlit colours so MOCHI stands out against the dark sky.
+  static const uint16_t BRUSH[5] = {rgb(128, 158, 230), rgb(170, 198, 246), rgb(208, 224, 252), rgb(236, 242, 254),
+                                    rgb(252, 250, 238)};
   static const uint16_t BRUSH_OUT[3] = {NAVY, rgb(30, 50, 130), rgb(20, 30, 80)};
   const int liveDabs = static_cast<int>(t * 2.0f);  // a few dabs repaint twice a second
+
+  // MOCHI glows softly like moonlight: brightest next to its body and
+  // fading smoothly into the night sky.
+  if (paint > 0) {
+    const float reach = 7.0f;                                     // how far the glow spreads
+    const float strength = (v.sleeping ? 0.6f : 0.85f) * paint;   // softer while asleep
+    auto inGrown = [&](int dx, int dy, float k) {
+      const float fy = dy + 0.5f;
+      const float ax = fabsf(static_cast<float>(dx)) / (rx + k);
+      if (fy < 0) return powf(ax, 2.2f) + powf(-fy / (ryTop + k), 2.2f) <= 1.0f;
+      const float by = fy / (ryBot + k * 0.5f);
+      return powf(ax, 4.0f) + by * by <= 1.0f;
+    };
+    const int ex = static_cast<int>(rx + reach) + 1;
+    const int et = static_cast<int>(ryTop + reach) + 1;
+    const int eb = static_cast<int>(ryBot + reach * 0.5f) + 1;
+    for (int dy = -et; dy <= eb; ++dy)
+      for (int dx = -ex; dx <= ex; ++dx) {
+        if (inBody(dx, dy)) continue;
+        int k = 1;  // how many pixels out from the body this is
+        while (k <= reach && !inGrown(dx, dy, static_cast<float>(k))) ++k;
+        if (k > reach) continue;
+        const float fade = 1.0f - (k - 1) / reach;
+        c.tint(cx + dx, cy + dy, rgb(222, 234, 255), strength * fade * fade);
+      }
+  }
 
   int top = base;
   for (int my = 0; my < MH; ++my)
@@ -860,13 +876,13 @@ MochiPose drawMochi(Canvas &c, const PetView &v, float t, int ground) {
         const uint32_t cell = hash32(static_cast<uint32_t>(static_cast<int>((angle + kPi) * 10.0f)) * 92821u +
                                      static_cast<uint32_t>(static_cast<int>(ring * 5.0f)) * 68917u);
         const uint32_t h = hash32(cell + (cell % 6 == 0 ? liveDabs * 977u : 0u));
-        const float l = light - 0.06f + ((h & 255) / 255.0f - 0.5f) * 0.46f;
+        const float l = light + ((h & 255) / 255.0f - 0.5f) * 0.4f;
         uint16_t col;
         if (light <= 0.0f) col = BRUSH[0];
-        else if ((h >> 8) % 19 == 0) col = rgb(250, 212, 96);   // a fleck of yellow
-        else if ((h >> 8) % 23 == 0) col = rgb(112, 190, 200);  // a fleck of teal
-        else col = BRUSH[l < 0.15f ? 0 : l < 0.36f ? 1 : l < 0.56f ? 2 : l < 0.8f ? 3 : 4];
-        c.put(x, y, pix::mix(col, NIGHT, nightAmount));
+        else if ((h >> 8) % 19 == 0) col = rgb(252, 222, 120);  // a fleck of yellow
+        else if ((h >> 8) % 37 == 0) col = rgb(150, 214, 220);  // a fleck of teal
+        else col = BRUSH[l < 0.08f ? 0 : l < 0.3f ? 1 : l < 0.52f ? 2 : l < 0.76f ? 3 : 4];
+        c.put(x, y, pix::mix(col, NIGHT, nightAmount * 0.5f));
         continue;
       }
       // Clean bands of colour, with a thin dithered edge between them.
