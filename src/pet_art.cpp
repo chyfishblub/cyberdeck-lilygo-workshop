@@ -774,8 +774,9 @@ void drawTopBar(Canvas &c, const PetView &v) {
   if (v.label) {
     c.text(v.label, 3, 2, YELLOW_LIGHT);
   } else {
-    c.text("MOCHI", 3, 2, WHITE);
-    c.text(moodWord(v), 3 + 6 * 6, 2, PINK_LIGHT);
+    const char *name = v.name ? v.name : "MOCHI";
+    c.text(name, 3, 2, WHITE);
+    c.text(moodWord(v), 3 + (static_cast<int>(strlen(name)) + 1) * 6, 2, PINK_LIGHT);
   }
   drawStat(c, APPLE, 91, v.food);
   drawStat(c, STAR, 114, v.fun);
@@ -813,7 +814,10 @@ void drawToolbar(Canvas &c, const PetView &v, float t) {
       bob = sinf(t * 5) > 0 ? -1 : 0;
     }
     const Icon &ic = icons[i];
-    c.sprite(ic.rows, ic.h, x0 + 13 - ic.w / 2, BAR_Y + 10 - ic.h / 2 + bob, ICON_PAL, ICON_PAL_N);
+    static const Pal OFFLINE_PAL[] = {{'B', rgb(176, 182, 206)}};
+    const bool offline = i == MENU_WIFI && !v.wifiOnline;
+    c.sprite(ic.rows, ic.h, x0 + 13 - ic.w / 2, BAR_Y + 10 - ic.h / 2 + bob,
+             offline ? OFFLINE_PAL : ICON_PAL, offline ? 1 : ICON_PAL_N);
   }
 }
 

@@ -21,3 +21,16 @@ void petShow();
 // while another screen is showing; the pet only draws when `visible` is true.
 // `leftPressed` / `rightPressed` are true for exactly one loop per press.
 PetRequest petUpdate(bool visible, bool leftPressed, bool rightPressed);
+
+// Settings that the phone settings page can change. Each one is saved.
+const char *petName();
+void petSetName(const char *name);  // up to 7 letters
+int petRoom();
+void petSetRoom(int room);
+int petRoomCount();
+const char *petRoomName(int room);
+int petCareSpeed();  // 0 = relaxed, 1 = normal, 2 = busy
+void petSetCareSpeed(int speed);
+
+// Greys out the Wi-Fi icon in MOCHI's menu while the board is offline.
+void petSetWifiOnline(bool online);

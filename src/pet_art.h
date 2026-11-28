@@ -28,6 +28,8 @@ struct PetView {
   float mochiX = 80;                     // centre of MOCHI, 0..159
   float lift = 0;                        // pixels above the ground (hopping)
   int selected = MENU_FEED;              // highlighted menu icon
+  const char *name = "MOCHI";            // up to 7 letters
+  bool wifiOnline = true;                // grey Wi-Fi icon when false
   const char *label = nullptr;           // shown in the top bar instead of the mood
   const char *message = nullptr;         // speech bubble text, or nullptr
 };
