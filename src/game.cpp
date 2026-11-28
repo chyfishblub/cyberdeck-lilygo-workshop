@@ -16,8 +16,13 @@ constexpr float WATER_DRAG = 2.2f;        // higher = the water feels thicker
 constexpr float JET_POWER = 430.0f;       // how hard each water jet pushes
 constexpr float JET_REACH = 72.0f;        // how far up a jet reaches
 constexpr float JET_LEAN = 0.45f;         // how much the jets aim at the middle
-constexpr float CATCH_TOLERANCE = 4.0f;   // bigger = easier to land a ring
-constexpr float PEG_MAGNET = 6.0f;        // pull toward a peg tip (0 = no help)
+// How forgiving the pegs are for each difficulty: easy, normal, hard.
+// Tolerance: bigger = easier to land a ring. Magnet: pull toward a peg tip (0 = no help).
+constexpr float CATCH_TOLERANCE_BY_LEVEL[3] = {5.0f, 4.0f, 3.0f};
+constexpr float PEG_MAGNET_BY_LEVEL[3] = {9.0f, 6.0f, 0.0f};
+int difficulty = 1;
+float CATCH_TOLERANCE = CATCH_TOLERANCE_BY_LEVEL[1];
+float PEG_MAGNET = PEG_MAGNET_BY_LEVEL[1];
 constexpr uint32_t QUIT_HOLD_MS = 2000;   // hold both buttons this long to quit
 
 // ---------------------------------------------------------------------------
@@ -713,8 +718,33 @@ bool gameBegin(Arduino_GFX *display) {
   // (opening a missing area read-only prints a harmless error).
   prefs.begin("ringtoss", false);
   bestMs = prefs.getULong("best", 0);
+  const int savedLevel = prefs.getUChar("level", 1);
   prefs.end();
+  difficulty = savedLevel <= 2 ? savedLevel : 1;
+  CATCH_TOLERANCE = CATCH_TOLERANCE_BY_LEVEL[difficulty];
+  PEG_MAGNET = PEG_MAGNET_BY_LEVEL[difficulty];
   return true;
+}
+
+int gameDifficulty() { return difficulty; }
+
+void gameSetDifficulty(int level) {
+  if (level < 0 || level > 2) return;
+  difficulty = level;
+  CATCH_TOLERANCE = CATCH_TOLERANCE_BY_LEVEL[level];
+  PEG_MAGNET = PEG_MAGNET_BY_LEVEL[level];
+  prefs.begin("ringtoss", false);
+  prefs.putUChar("level", level);
+  prefs.end();
+}
+
+uint32_t gameBestTimeMs() { return bestMs; }
+
+void gameResetBestTime() {
+  bestMs = 0;
+  prefs.begin("ringtoss", false);
+  prefs.putULong("best", 0);
+  prefs.end();
 }
 
 void gameStart() {

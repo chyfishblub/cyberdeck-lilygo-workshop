@@ -51,6 +51,15 @@ Need energy = {80, 0};
 bool sleeping = false;
 Room room = Room::Bedroom;
 int selected = MENU_FEED;
+char name[8] = "MOCHI";
+int careSpeed = 1;  // 0 relaxed, 1 normal, 2 busy
+bool wifiOnline = false;
+
+// Care speed stretches or shrinks how long each need takes to drop.
+uint32_t careInterval(uint32_t normalMs) {
+  static const uint8_t SCALE[3] = {4, 2, 1};  // relaxed x2, normal x1, busy x0.5
+  return normalMs * SCALE[careSpeed] / 2;
+}
 
 PetAction action = PetAction::None;
 uint32_t actionStartedAt = 0;
@@ -106,6 +115,8 @@ void saveNow() {
   petPrefs.putUChar("energy", energy.value);
   petPrefs.putBool("asleep", sleeping);
   petPrefs.putUChar("room", static_cast<uint8_t>(room));
+  petPrefs.putString("name", name);
+  petPrefs.putUChar("care", careSpeed);
   petPrefs.end();
   needsSave = false;
   lastSaveAt = millis();
@@ -119,6 +130,9 @@ void loadSaved() {
   sleeping = petPrefs.getBool("asleep", false);
   const uint8_t savedRoom = petPrefs.getUChar("room", 0);
   room = savedRoom < ROOM_COUNT ? static_cast<Room>(savedRoom) : Room::Bedroom;
+  if (petPrefs.isKey("name")) petPrefs.getString("name", name, sizeof(name));
+  if (!name[0]) strcpy(name, "MOCHI");
+  careSpeed = constrain(petPrefs.getUChar("care", 1), 0, 2);
   petPrefs.end();
 }
 
@@ -211,8 +225,8 @@ PetRequest petUpdate(bool visible, bool leftPressed, bool rightPressed) {
   lastUpdateAt = now;
 
   // Needs go down over time; sleeping refills energy instead.
-  tickNeed(food, FOOD_DROP_MS, -1, now);
-  tickNeed(fun, FUN_DROP_MS, -1, now);
+  tickNeed(food, careInterval(FOOD_DROP_MS), -1, now);
+  tickNeed(fun, careInterval(FUN_DROP_MS), -1, now);
   if (sleeping) {
     tickNeed(energy, ENERGY_SLEEP_GAIN_MS, +1, now);
     if (energy.value >= 100) {
@@ -221,7 +235,7 @@ PetRequest petUpdate(bool visible, bool leftPressed, bool rightPressed) {
       say("GOOD MORNING!");
     }
   } else {
-    tickNeed(energy, ENERGY_DROP_MS, -1, now);
+    tickNeed(energy, careInterval(ENERGY_DROP_MS), -1, now);
   }
 
   if (action != PetAction::None && now - actionStartedAt >= ACTION_MS) action = PetAction::None;
@@ -254,6 +268,8 @@ PetRequest petUpdate(bool visible, bool leftPressed, bool rightPressed) {
     view.mochiX = mochiX;
     view.lift = fabsf(sinf(hopPhase * PI)) * 3.0f;
     view.selected = selected;
+    view.name = name;
+    view.wifiOnline = wifiOnline;
     view.label = (label && now - labelAt < LABEL_MS) ? label : nullptr;
     view.message = (message[0] && now - messageAt < MESSAGE_MS) ? message : nullptr;
     pix::Canvas canvas(picture);
@@ -262,3 +278,40 @@ PetRequest petUpdate(bool visible, bool leftPressed, bool rightPressed) {
   }
   return request;
 }
+
+// ---------------------------------------------------------------------------
+// Settings from the phone settings page
+// ---------------------------------------------------------------------------
+const char *petName() { return name; }
+
+void petSetName(const char *newName) {
+  // Keep plain letters, numbers and symbols the pixel font can show.
+  size_t n = 0;
+  for (const char *p = newName; *p && n < sizeof(name) - 1; ++p) {
+    if (*p >= 32 && *p <= 126) name[n++] = *p;
+  }
+  name[n] = '\0';
+  if (n == 0) strcpy(name, "MOCHI");
+  saveNow();
+}
+
+int petRoom() { return static_cast<int>(room); }
+
+void petSetRoom(int newRoom) {
+  if (newRoom < 0 || newRoom >= ROOM_COUNT) return;
+  room = static_cast<Room>(newRoom);
+  saveNow();
+}
+
+int petRoomCount() { return ROOM_COUNT; }
+
+const char *petRoomName(int r) { return roomName(static_cast<Room>(r)); }
+
+int petCareSpeed() { return careSpeed; }
+
+void petSetCareSpeed(int speed) {
+  careSpeed = constrain(speed, 0, 2);
+  saveNow();
+}
+
+void petSetWifiOnline(bool online) { wifiOnline = online; }

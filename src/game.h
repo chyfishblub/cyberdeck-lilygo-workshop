@@ -24,3 +24,9 @@ void gameStart();
 // `...Held` is true while a button is held down; `...Pressed` is true for
 // exactly one loop per press.
 GameResult gameUpdate(bool leftHeld, bool rightHeld, bool leftPressed, bool rightPressed);
+
+// Settings that the phone settings page can change. Each one is saved.
+int gameDifficulty();  // 0 = easy, 1 = normal, 2 = hard
+void gameSetDifficulty(int level);
+uint32_t gameBestTimeMs();  // 0 = no best time yet
+void gameResetBestTime();
